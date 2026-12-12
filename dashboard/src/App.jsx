@@ -542,21 +542,13 @@ async function uploadDataset(event) {
       token
     );
 
-    setDatasetPredictions(array(predictionData.predictions));
-    try {
-      const investigationData = await request(
-        '/api/v1/datasets/' + encodeURIComponent(datasetId) + '/investigations',
-        { method: 'POST' },
-        token
-      );
-      setAttackInvestigations(array(investigationData.investigations));
-    } catch (investigationError) {
-      setAttackInvestigations([]);
-      setDatasetMessage('Predictions loaded; AI investigation unavailable: ' + investigationError.message);
-    }
-    setDetectionData(predictionData);
-
-    setDatasetMessage("Dataset opened and predictions loaded successfully.");
+    // Reuse the same complete CSV parsing and grouped investigation flow as a new upload.
+    await runDatasetPrediction(predictionData, {
+      ...dataset,
+      dataset_id: datasetId,
+      preview: data.preview ?? dataset.preview ?? [],
+    });
+    setDatasetMessage("Dataset opened; full predictions and attack investigations loaded.");
 
   } catch (err) {
     setDatasetError(`Could not open dataset: ${err.message}`);
@@ -657,6 +649,7 @@ const anomalyThreshold = 1.317503714561453;
         distribution: Object.entries(distribution).sort((a, b) => b[1] - a[1]),
         averageConfidence,
         confidenceRows: confidenceValues.length,
+        autoencoderAvailable: data.models?.anomaly_detection === "Autoencoder",
 
         // Keep Autoencoder results separate from Decision Tree classifications.
         anomalyRows,
@@ -1264,6 +1257,8 @@ const anomalyThreshold = 1.317503714561453;
                 );
               })}
             </div>
+            {detectionData.autoencoderAvailable ? (
+              <>
             {/* -------------------- AUTOENCODER ANOMALY DETECTION -------------------- */}
             <div className="phase3-subpanel" style={{ marginBottom: "22px" }}>
               <div className="section-heading">
@@ -1339,6 +1334,14 @@ const anomalyThreshold = 1.317503714561453;
               )}
             </div>
 
+
+              </>
+            ) : (
+              <div className="phase3-subpanel" style={{ marginBottom: "22px" }}>
+                <h3>Autoencoder Results</h3>
+                <p className="muted">Autoencoder inference is not included in this repository branch. No anomaly count or threshold is being reported. Multiclass Decision Tree predictions and per-attack AI investigations above remain available.</p>
+              </div>
+            )}
             <div className="dataset-subheading phase3-results-heading">
               <div><h3>Decision Tree classification results</h3><p className="muted">Showing up to 100 rows from the complete backend export ({detectionData.total.toLocaleString()} total).</p></div>
               <input type="search" placeholder="Filter status or attack type" aria-label="Filter detection results" value={detectionSearch} onChange={event => setDetectionSearch(event.target.value)} />
