@@ -34,7 +34,11 @@ if str(ROOT) not in sys.path:
 
 from backend.auth import get_current_admin
 from detection.nids_detector import NIDSDetector
-from detection.autoencoder_detector import AutoencoderDetector
+
+try:
+    from detection.autoencoder_detector import AutoencoderDetector
+except ImportError:
+    AutoencoderDetector = None
 
 
 # --------------------------------------------------
@@ -468,24 +472,20 @@ def predict_dataset(dataset_id: str):
             )
 
         # ------------------------------------------
-        # STEP 4: AUTOENCODER ANOMALY DETECTION
+        # STEP 4: OPTIONAL AUTOENCODER ANOMALY DETECTION
         # ------------------------------------------
-
-        # Autoencoder performs its own preprocessing
-        # using the same method as its training script.
-
-        autoencoder = AutoencoderDetector()
-
-        autoencoder_results = autoencoder.detect(
-            model_df
-        )
-
-        if len(autoencoder_results) != len(df):
-
-            raise RuntimeError(
-                "Autoencoder prediction count mismatch"
-            )
-
+        if AutoencoderDetector is not None:
+            autoencoder = AutoencoderDetector()
+            autoencoder_results = autoencoder.detect(model_df)
+            if len(autoencoder_results) != len(df):
+                raise RuntimeError("Autoencoder prediction count mismatch")
+            autoencoder_available = True
+        else:
+            autoencoder_results = [
+                {"anomaly_score": None, "is_anomaly": False, "anomaly_status": "Unavailable"}
+                for _ in range(len(df))
+            ]
+            autoencoder_available = False
         # ------------------------------------------
         # STEP 5: COMBINE BOTH MODEL RESULTS
         # ------------------------------------------
@@ -567,11 +567,8 @@ def predict_dataset(dataset_id: str):
                 (result_df["status"] == "Normal").sum()
             )
 
-        if "is_anomaly" in result_df.columns:
-
-            anomaly_count = int(
-                result_df["is_anomaly"].astype(bool).sum()
-            )
+        if autoencoder_available and "is_anomaly" in result_df.columns:
+            anomaly_count = int(result_df["is_anomaly"].astype(bool).sum())
 
         # ------------------------------------------
         # STEP 8: PREPARE API RESPONSE
@@ -635,7 +632,7 @@ def predict_dataset(dataset_id: str):
 
             "models": {
                 "classification": "Decision Tree",
-                "anomaly_detection": "Autoencoder"
+                "anomaly_detection": "Autoencoder" if autoencoder_available else "Unavailable"
             },
 
             "summary": {
