@@ -1219,6 +1219,51 @@ const anomalyThreshold = 1.317503714561453;
               </div>
             </div>
 
+            {/* -------------------- PER-ATTACK AI INVESTIGATIONS -------------------- */}
+            <div className="phase3-subpanel" style={{ marginBottom: "22px" }}>
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">THREAT INTELLIGENCE · MITRE ATT&CK · RAG · OLLAMA</p>
+                  <h3>AI-assisted attack alerts</h3>
+                  <p className="muted">One report is generated for each distinct attack class found in this upload. BENIGN traffic is not displayed as an alert.</p>
+                </div>
+                <span className="dataset-model-tag">{attackInvestigations.length} attack type(s)</span>
+              </div>
+              {attackInvestigations.length === 0 ? (
+                <p className="muted">No attack investigation reports are available. Run prediction again, or verify that attack rows were found and Member 2 dependencies are installed.</p>
+              ) : attackInvestigations.map((item, index) => {
+                const mitre = item.mitre_technique || {};
+                const evidence = Array.isArray(item.evidence) ? item.evidence : [];
+                const facts = Array.isArray(item.observed_facts) ? item.observed_facts : [];
+                const uncertainties = Array.isArray(item.uncertainties) ? item.uncertainties : [];
+                const recommendations = Array.isArray(item.recommendations) ? item.recommendations : [];
+                return (
+                  <article className="panel" key={item.investigation_id || item.alert_id || index}>
+                    <div className="section-heading">
+                      <div><p className="eyebrow">DETECTED ATTACK TYPE</p><h3>{display(item.attack_type)}</h3></div>
+                      <span className={"severity " + String(item.severity || "medium").toLowerCase()}>{display(item.severity || "undetermined")} severity</span>
+                    </div>
+                    <div className="phase3-kpis">
+                      <Metric label="Matching flows" value={Number(item.occurrence_count || 0).toLocaleString()} />
+                      <Metric label="Average confidence" value={item.average_confidence == null ? "—" : confidence(item.average_confidence)} />
+                      <Metric label="MITRE technique" value={mitre.technique_id || "Unmapped"} />
+                    </div>
+                    <p>{display(item.summary)}</p>
+                    <p className="muted">{display(mitre.technique_name || "No candidate technique")} · {display(mitre.tactic || "Tactic not mapped")} · Mapping: {display(mitre.mapping_status || "unknown")}</p>
+                    <p className="muted">RAG: {display(item.rag_status || "unknown")} · Ollama: {display(item.llm_status || "unknown")}</p>
+                    {facts.length > 0 && <TextList title="Observed facts" items={facts} /> }
+                    {evidence.length > 0 && (
+                      <div className="text-list">
+                        <h3>Retrieved RAG evidence</h3>
+                        {evidence.map((source, sourceIndex) => <p key={sourceIndex}><strong>{display(source.source)}</strong>: {display(source.text)}</p>)}
+                      </div>
+                    )}
+                    <TextList title="Recommended defensive actions" items={recommendations} />
+                    {uncertainties.length > 0 && <TextList title="Uncertainties" items={uncertainties} /> }
+                  </article>
+                );
+              })}
+            </div>
             {/* -------------------- AUTOENCODER ANOMALY DETECTION -------------------- */}
             <div className="phase3-subpanel" style={{ marginBottom: "22px" }}>
               <div className="section-heading">
