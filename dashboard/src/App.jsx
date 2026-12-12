@@ -124,6 +124,7 @@ function App() {
   const [datasetError, setDatasetError] = useState("");
   const [datasetMessage, setDatasetMessage] = useState("");
   const [detectionData, setDetectionData] = useState(null);
+  const [attackInvestigations, setAttackInvestigations] = useState([]);
   const [detectionSearch, setDetectionSearch] = useState("");
   const [analyticsComparisons, setAnalyticsComparisons] = useState([]);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -542,6 +543,17 @@ async function uploadDataset(event) {
     );
 
     setDatasetPredictions(array(predictionData.predictions));
+    try {
+      const investigationData = await request(
+        '/api/v1/datasets/' + encodeURIComponent(datasetId) + '/investigations',
+        { method: 'POST' },
+        token
+      );
+      setAttackInvestigations(array(investigationData.investigations));
+    } catch (investigationError) {
+      setAttackInvestigations([]);
+      setDatasetMessage('Predictions loaded; AI investigation unavailable: ' + investigationError.message);
+    }
     setDetectionData(predictionData);
 
     setDatasetMessage("Dataset opened and predictions loaded successfully.");
@@ -558,6 +570,7 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
     setDatasetError("");
     setDatasetMessage("");
     setDetectionData(null);
+    setAttackInvestigations([]);
     try {
       const datasetId = encodeURIComponent(dataset.dataset_id);
 
@@ -567,6 +580,19 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
         token
       );
       setDatasetPredictions(array(data.predictions));
+
+      // One report per predicted attack class; BENIGN rows do not generate alerts.
+      try {
+        const investigationData = await request(
+          '/api/v1/datasets/' + datasetId + '/investigations',
+          { method: 'POST' },
+          token
+        );
+        setAttackInvestigations(array(investigationData.investigations));
+      } catch (investigationError) {
+        setAttackInvestigations([]);
+        setDatasetMessage('Classification completed. AI investigation unavailable: ' + investigationError.message);
+      }
 
       // The POST response is only a short preview. Fetch the authenticated CSV
       // export to calculate counts from every predicted row, not just 20 rows.
