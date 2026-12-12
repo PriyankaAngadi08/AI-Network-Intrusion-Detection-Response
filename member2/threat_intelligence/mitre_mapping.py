@@ -18,7 +18,9 @@ _MAPPINGS = {
     "web attack - brute force": ("T1110.001", "Password Guessing", "Credential Access"),
     "web attack � sql injection": ("T1190", "Exploit Public-Facing Application", "Initial Access"),
     "web attack - sql injection": ("T1190", "Exploit Public-Facing Application", "Initial Access"),
-    "heartbleed": ("T1210", "Exploitation of Remote Services", "Lateral Movement"),
+    "web attack � xss": ("T1059.007", "JavaScript", "Execution"),
+    "web attack - xss": ("T1059.007", "JavaScript", "Execution"),
+    "heartbleed": ("T1190", "Exploit Public-Facing Application", "Initial Access"),
     "bot": ("T1071", "Application Layer Protocol", "Command and Control"),
     "infiltration": ("T1041", "Exfiltration Over C2 Channel", "Exfiltration"),
 }
