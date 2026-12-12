@@ -186,74 +186,35 @@ def normalize_columns(df):
 
 def prepare_model_features(df, required_features):
     """
-    Select the exact 70 features in the saved training order.
-    Label and other metadata columns are excluded.
+    Normalize raw CIC-IDS2017 headers and select training-time features
+    in exactly the original order. The target Label is never a model input.
     """
-    df = normalize_columns(df)
-
-    available = set(df.columns)
-    missing = [
-        feature for feature in required_features
-        if feature.strip() not in available
-    ]
-
-    if missing:
-        raise ValueError(f"Missing model features: {missing}")
-
-    model_df = pd.DataFrame(index=df.index)
-
-    for feature in required_features:
-        source_column = feature.strip()
-
-        model_df[feature] = pd.to_numeric(
-            df[source_column],
-            errors="coerce"
-        )
-
-    model_df = model_df.replace([np.inf, -np.inf], np.nan)
-
-    return df, model_df
-
-
-
-
-# --------------------------------------------------
-# 3. UPLOAD CSV DATASET
-# --------------------------------------------------
-def prepare_model_features(df, required_features):
     df = df.copy()
-
-    # Normalize CSV column names
-    df.columns = [
-        str(col).replace("\ufeff", "").strip()
-        for col in df.columns
-    ]
-
+    df.columns = [str(col).replace("\ufeff", "").strip() for col in df.columns]
     if df.columns.duplicated().any():
-        raise ValueError("Duplicate columns found after header normalization.")
+        duplicates = df.columns[df.columns.duplicated()].tolist()
+        raise ValueError(f"Duplicate columns after header normalization: {duplicates}")
 
-    available = set(df.columns)
-
-    missing = [
-        feature for feature in required_features
-        if feature.strip() not in available
-    ]
+    lookup = {str(col).strip().lower(): col for col in df.columns}
+    selected = {}
+    missing = []
+    for feature in required_features:
+        source = lookup.get(str(feature).strip().lower())
+        if source is None:
+            missing.append(str(feature).strip())
+        else:
+            selected[feature] = pd.to_numeric(df[source], errors="coerce")
 
     if missing:
         raise ValueError(
-            f"Missing required CIC-IDS2017 features: {missing}"
+            "This CSV is not compatible with the trained CIC-IDS2017 model. "
+            f"Missing {len(missing)} required features: {missing[:20]}"
         )
 
-    # Preserve the exact feature names and order expected by the models
-    model_df = pd.DataFrame(index=df.index)
-
-    for feature in required_features:
-        model_df[feature] = pd.to_numeric(
-            df[feature.strip()],
-            errors="coerce"
-        )
-
+    model_df = pd.DataFrame(selected, index=df.index)
+    model_df = model_df.replace([np.inf, -np.inf], np.nan)
     return df, model_df
+
 
 @router.post("/upload")
 async def upload_dataset(file: UploadFile = File(...)):
