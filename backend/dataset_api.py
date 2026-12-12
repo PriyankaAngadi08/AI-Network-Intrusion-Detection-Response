@@ -34,7 +34,11 @@ if str(ROOT) not in sys.path:
 
 from backend.auth import get_current_admin
 from detection.nids_detector import NIDSDetector
-from detection.autoencoder_detector import AutoencoderDetector
+
+try:
+    from detection.autoencoder_detector import AutoencoderDetector
+except ImportError:
+    AutoencoderDetector = None
 
 
 # --------------------------------------------------
@@ -186,74 +190,35 @@ def normalize_columns(df):
 
 def prepare_model_features(df, required_features):
     """
-    Select the exact 70 features in the saved training order.
-    Label and other metadata columns are excluded.
+    Normalize raw CIC-IDS2017 headers and select training-time features
+    in exactly the original order. The target Label is never a model input.
     """
-    df = normalize_columns(df)
-
-    available = set(df.columns)
-    missing = [
-        feature for feature in required_features
-        if feature.strip() not in available
-    ]
-
-    if missing:
-        raise ValueError(f"Missing model features: {missing}")
-
-    model_df = pd.DataFrame(index=df.index)
-
-    for feature in required_features:
-        source_column = feature.strip()
-
-        model_df[feature] = pd.to_numeric(
-            df[source_column],
-            errors="coerce"
-        )
-
-    model_df = model_df.replace([np.inf, -np.inf], np.nan)
-
-    return df, model_df
-
-
-
-
-# --------------------------------------------------
-# 3. UPLOAD CSV DATASET
-# --------------------------------------------------
-def prepare_model_features(df, required_features):
     df = df.copy()
-
-    # Normalize CSV column names
-    df.columns = [
-        str(col).replace("\ufeff", "").strip()
-        for col in df.columns
-    ]
-
+    df.columns = [str(col).replace("\ufeff", "").strip() for col in df.columns]
     if df.columns.duplicated().any():
-        raise ValueError("Duplicate columns found after header normalization.")
+        duplicates = df.columns[df.columns.duplicated()].tolist()
+        raise ValueError(f"Duplicate columns after header normalization: {duplicates}")
 
-    available = set(df.columns)
-
-    missing = [
-        feature for feature in required_features
-        if feature.strip() not in available
-    ]
+    lookup = {str(col).strip().lower(): col for col in df.columns}
+    selected = {}
+    missing = []
+    for feature in required_features:
+        source = lookup.get(str(feature).strip().lower())
+        if source is None:
+            missing.append(str(feature).strip())
+        else:
+            selected[feature] = pd.to_numeric(df[source], errors="coerce")
 
     if missing:
         raise ValueError(
-            f"Missing required CIC-IDS2017 features: {missing}"
+            "This CSV is not compatible with the trained CIC-IDS2017 model. "
+            f"Missing {len(missing)} required features: {missing[:20]}"
         )
 
-    # Preserve the exact feature names and order expected by the models
-    model_df = pd.DataFrame(index=df.index)
-
-    for feature in required_features:
-        model_df[feature] = pd.to_numeric(
-            df[feature.strip()],
-            errors="coerce"
-        )
-
+    model_df = pd.DataFrame(selected, index=df.index)
+    model_df = model_df.replace([np.inf, -np.inf], np.nan)
     return df, model_df
+
 
 @router.post("/upload")
 async def upload_dataset(file: UploadFile = File(...)):
@@ -507,24 +472,20 @@ def predict_dataset(dataset_id: str):
             )
 
         # ------------------------------------------
-        # STEP 4: AUTOENCODER ANOMALY DETECTION
+        # STEP 4: OPTIONAL AUTOENCODER ANOMALY DETECTION
         # ------------------------------------------
-
-        # Autoencoder performs its own preprocessing
-        # using the same method as its training script.
-
-        autoencoder = AutoencoderDetector()
-
-        autoencoder_results = autoencoder.detect(
-            model_df
-        )
-
-        if len(autoencoder_results) != len(df):
-
-            raise RuntimeError(
-                "Autoencoder prediction count mismatch"
-            )
-
+        if AutoencoderDetector is not None:
+            autoencoder = AutoencoderDetector()
+            autoencoder_results = autoencoder.detect(model_df)
+            if len(autoencoder_results) != len(df):
+                raise RuntimeError("Autoencoder prediction count mismatch")
+            autoencoder_available = True
+        else:
+            autoencoder_results = [
+                {"anomaly_score": None, "is_anomaly": False, "anomaly_status": "Unavailable"}
+                for _ in range(len(df))
+            ]
+            autoencoder_available = False
         # ------------------------------------------
         # STEP 5: COMBINE BOTH MODEL RESULTS
         # ------------------------------------------
@@ -606,11 +567,8 @@ def predict_dataset(dataset_id: str):
                 (result_df["status"] == "Normal").sum()
             )
 
-        if "is_anomaly" in result_df.columns:
-
-            anomaly_count = int(
-                result_df["is_anomaly"].astype(bool).sum()
-            )
+        if autoencoder_available and "is_anomaly" in result_df.columns:
+            anomaly_count = int(result_df["is_anomaly"].astype(bool).sum())
 
         # ------------------------------------------
         # STEP 8: PREPARE API RESPONSE
@@ -674,7 +632,7 @@ def predict_dataset(dataset_id: str):
 
             "models": {
                 "classification": "Decision Tree",
-                "anomaly_detection": "Autoencoder"
+                "anomaly_detection": "Autoencoder" if autoencoder_available else "Unavailable"
             },
 
             "summary": {
@@ -701,6 +659,111 @@ def predict_dataset(dataset_id: str):
             detail=f"Prediction failed: {str(error)}"
         )
 
+
+
+# --------------------------------------------------
+# 7. GROUPED MITRE / RAG / OLLAMA INVESTIGATIONS
+# --------------------------------------------------
+
+@router.post("/{dataset_id}/investigations")
+def investigate_detected_attacks(dataset_id: str):
+    """Return one investigation for each distinct detected attack label."""
+    folder = get_dataset_folder(dataset_id)
+    metadata = get_metadata(folder)
+    prediction_path = folder / "predictions.csv"
+    if not prediction_path.exists():
+        raise HTTPException(status_code=409, detail="Run prediction before investigation.")
+
+    rows = pd.read_csv(prediction_path)
+    if rows.empty or not {"status", "attack_type"}.issubset(rows.columns):
+        return {"dataset_id": dataset_id, "attack_type_count": 0, "investigations": []}
+
+    attacks = rows[(rows["status"].astype(str).str.lower() == "attack")
+                   & rows["attack_type"].notna()]
+    if attacks.empty:
+        return {"dataset_id": dataset_id, "attack_type_count": 0,
+                "total_attack_flows": 0, "investigations": [],
+                "message": "No attack classes were detected; BENIGN rows do not generate alerts."}
+
+    member2_root = ROOT / "member2"
+    if str(member2_root) not in sys.path:
+        sys.path.insert(0, str(member2_root))
+    try:
+        from investigation.alert_schema import SecurityAlert
+        from investigation.investigator import investigate_alert
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=("Investigation stack could not load. Install member2/requirements.txt, 
+                    "including faiss-cpu and sentence-transformers. "
+                    f"Import error: {type(exc).__name__}: {exc}"),
+        )
+
+    def safe_text(value):
+        return str(value) if value is not None and pd.notna(value) else None
+
+    def safe_int(value):
+        try:
+            return int(value) if value is not None and pd.notna(value) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    reports = []
+    for attack_type, group in attacks.groupby("attack_type", sort=True):
+        confidences = pd.to_numeric(group.get("confidence"), errors="coerce").dropna()
+        average_confidence = float(confidences.mean()) if not confidences.empty else 0.0
+        first = group.iloc[0]
+        alert = SecurityAlert(
+            alert_id=f"DATASET-{dataset_id[:8]}-{uuid.uuid4().hex[:8].upper()}",
+            timestamp=pd.Timestamp.utcnow().isoformat(),
+            source_ip=safe_text(first.get("source_ip")),
+            destination_ip=safe_text(first.get("destination_ip")),
+            source_port=safe_int(first.get("Source Port")),
+            destination_port=safe_int(first.get("Destination Port")),
+            protocol=safe_text(first.get("Protocol")),
+            attack_type=str(attack_type),
+            label=str(attack_type),
+            confidence=max(0.0, min(1.0, average_confidence)),
+            average_confidence=max(0.0, min(1.0, average_confidence)),
+            occurrence_count=int(len(group)),
+            dataset=metadata.get("filename", "uploaded CSV"),
+        )
+        try:
+            report = investigate_alert(alert)
+        except Exception as exc:
+            report = {
+                "investigation_id": f"INV-{alert.alert_id}",
+                "alert_id": alert.alert_id,
+                "attack_type": str(attack_type),
+                "occurrence_count": int(len(group)),
+                "average_confidence": average_confidence,
+                "severity": "undetermined",
+                "summary": "Detection succeeded, but this investigation failed.",
+                "observed_facts": [f"{attack_type} predicted in {len(group)} flow record(s)."],
+                "mitre_technique": {},
+                "evidence": [],
+                "recommendations": ["Review the matching flows and associated logs.",
+                                    "Check RAG/Ollama service status and retry."],
+                "uncertainties": [f"{type(exc).__name__}: {exc}"],
+                "rag_status": "failed",
+                "llm_status": "failed",
+            }
+        report["attack_type"] = str(attack_type)
+        report["occurrence_count"] = int(len(group))
+        report["average_confidence"] = average_confidence
+        report["sample_rows"] = make_json_safe(group.head(5).drop(
+            columns=["status", "prediction", "attack_type", "confidence"],
+            errors="ignore").to_dict(orient="records"))
+        reports.append(make_json_safe(report))
+
+    return make_json_safe({
+        "dataset_id": dataset_id,
+        "filename": metadata.get("filename"),
+        "attack_type_count": len(reports),
+        "total_attack_flows": int(len(attacks)),
+        "investigations": reports,
+        "message": f"Generated one report for each of {len(reports)} detected attack type(s).",
+    })
 
 # --------------------------------------------------
 # 7. DOWNLOAD PREDICTION RESULTS

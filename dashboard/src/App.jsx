@@ -124,6 +124,7 @@ function App() {
   const [datasetError, setDatasetError] = useState("");
   const [datasetMessage, setDatasetMessage] = useState("");
   const [detectionData, setDetectionData] = useState(null);
+  const [attackInvestigations, setAttackInvestigations] = useState([]);
   const [detectionSearch, setDetectionSearch] = useState("");
   const [analyticsComparisons, setAnalyticsComparisons] = useState([]);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -541,10 +542,13 @@ async function uploadDataset(event) {
       token
     );
 
-    setDatasetPredictions(array(predictionData.predictions));
-    setDetectionData(predictionData);
-
-    setDatasetMessage("Dataset opened and predictions loaded successfully.");
+    // Reuse the same complete CSV parsing and grouped investigation flow as a new upload.
+    await runDatasetPrediction(predictionData, {
+      ...dataset,
+      dataset_id: datasetId,
+      preview: data.preview ?? dataset.preview ?? [],
+    });
+    setDatasetMessage("Dataset opened; full predictions and attack investigations loaded.");
 
   } catch (err) {
     setDatasetError(`Could not open dataset: ${err.message}`);
@@ -558,6 +562,7 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
     setDatasetError("");
     setDatasetMessage("");
     setDetectionData(null);
+    setAttackInvestigations([]);
     try {
       const datasetId = encodeURIComponent(dataset.dataset_id);
 
@@ -567,6 +572,19 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
         token
       );
       setDatasetPredictions(array(data.predictions));
+
+      // One report per predicted attack class; BENIGN rows do not generate alerts.
+      try {
+        const investigationData = await request(
+          '/api/v1/datasets/' + datasetId + '/investigations',
+          { method: 'POST' },
+          token
+        );
+        setAttackInvestigations(array(investigationData.investigations));
+      } catch (investigationError) {
+        setAttackInvestigations([]);
+        setDatasetMessage('Classification completed. AI investigation unavailable: ' + investigationError.message);
+      }
 
       // The POST response is only a short preview. Fetch the authenticated CSV
       // export to calculate counts from every predicted row, not just 20 rows.
@@ -631,6 +649,7 @@ const anomalyThreshold = 1.317503714561453;
         distribution: Object.entries(distribution).sort((a, b) => b[1] - a[1]),
         averageConfidence,
         confidenceRows: confidenceValues.length,
+        autoencoderAvailable: data.models?.anomaly_detection === "Autoencoder",
 
         // Keep Autoencoder results separate from Decision Tree classifications.
         anomalyRows,
@@ -818,6 +837,7 @@ const anomalyThreshold = 1.317503714561453;
     setSelectedDataset(null);
     setDatasetPredictions([]);
     setDetectionData(null);
+    setAttackInvestigations([]);
     setDetectionSearch("");
     setAnalyticsComparisons([]);
     setAnalyticsMessage("");
@@ -1193,6 +1213,53 @@ const anomalyThreshold = 1.317503714561453;
               </div>
             </div>
 
+            {/* -------------------- PER-ATTACK AI INVESTIGATIONS -------------------- */}
+            <div className="phase3-subpanel" style={{ marginBottom: "22px" }}>
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">THREAT INTELLIGENCE · MITRE ATT&CK · RAG · OLLAMA</p>
+                  <h3>AI-assisted attack alerts</h3>
+                  <p className="muted">One report is generated for each distinct attack class found in this upload. BENIGN traffic is not displayed as an alert.</p>
+                </div>
+                <span className="dataset-model-tag">{attackInvestigations.length} attack type(s)</span>
+              </div>
+              {attackInvestigations.length === 0 ? (
+                <p className="muted">No attack investigation reports are available. Run prediction again, or verify that attack rows were found and Member 2 dependencies are installed.</p>
+              ) : attackInvestigations.map((item, index) => {
+                const mitre = item.mitre_technique || {};
+                const evidence = Array.isArray(item.evidence) ? item.evidence : [];
+                const facts = Array.isArray(item.observed_facts) ? item.observed_facts : [];
+                const uncertainties = Array.isArray(item.uncertainties) ? item.uncertainties : [];
+                const recommendations = Array.isArray(item.recommendations) ? item.recommendations : [];
+                return (
+                  <article className="panel" key={item.investigation_id || item.alert_id || index}>
+                    <div className="section-heading">
+                      <div><p className="eyebrow">DETECTED ATTACK TYPE</p><h3>{display(item.attack_type)}</h3></div>
+                      <span className={"severity " + String(item.severity || "medium").toLowerCase()}>{display(item.severity || "undetermined")} severity</span>
+                    </div>
+                    <div className="phase3-kpis">
+                      <Metric label="Matching flows" value={Number(item.occurrence_count || 0).toLocaleString()} />
+                      <Metric label="Average confidence" value={item.average_confidence == null ? "—" : confidence(item.average_confidence)} />
+                      <Metric label="MITRE technique" value={mitre.technique_id || "Unmapped"} />
+                    </div>
+                    <p>{display(item.summary)}</p>
+                    <p className="muted">{display(mitre.technique_name || "No candidate technique")} · {display(mitre.tactic || "Tactic not mapped")} · Mapping: {display(mitre.mapping_status || "unknown")}</p>
+                    <p className="muted">RAG: {display(item.rag_status || "unknown")} · Ollama: {display(item.llm_status || "unknown")}</p>
+                    {facts.length > 0 && <TextList title="Observed facts" items={facts} /> }
+                    {evidence.length > 0 && (
+                      <div className="text-list">
+                        <h3>Retrieved RAG evidence</h3>
+                        {evidence.map((source, sourceIndex) => <p key={sourceIndex}><strong>{display(source.source)}</strong>: {display(source.text)}</p>)}
+                      </div>
+                    )}
+                    <TextList title="Recommended defensive actions" items={recommendations} />
+                    {uncertainties.length > 0 && <TextList title="Uncertainties" items={uncertainties} /> }
+                  </article>
+                );
+              })}
+            </div>
+            {detectionData.autoencoderAvailable ? (
+              <>
             {/* -------------------- AUTOENCODER ANOMALY DETECTION -------------------- */}
             <div className="phase3-subpanel" style={{ marginBottom: "22px" }}>
               <div className="section-heading">
@@ -1268,6 +1335,14 @@ const anomalyThreshold = 1.317503714561453;
               )}
             </div>
 
+
+              </>
+            ) : (
+              <div className="phase3-subpanel" style={{ marginBottom: "22px" }}>
+                <h3>Autoencoder Results</h3>
+                <p className="muted">Autoencoder inference is not included in this repository branch. No anomaly count or threshold is being reported. Multiclass Decision Tree predictions and per-attack AI investigations above remain available.</p>
+              </div>
+            )}
             <div className="dataset-subheading phase3-results-heading">
               <div><h3>Decision Tree classification results</h3><p className="muted">Showing up to 100 rows from the complete backend export ({detectionData.total.toLocaleString()} total).</p></div>
               <input type="search" placeholder="Filter status or attack type" aria-label="Filter detection results" value={detectionSearch} onChange={event => setDetectionSearch(event.target.value)} />

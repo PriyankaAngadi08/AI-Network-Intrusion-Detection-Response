@@ -22,3 +22,11 @@ fastapi==0.162.0
 uvicorn==0.54.0
 pydantic==2.14.2
 requests==2.34.2
+# Dataset upload and API integration
+python-multipart
+SQLAlchemy
+psycopg2-binary
+
+# RAG retrieval (FAISS + sentence-transformer embeddings)
+faiss-cpu
+sentence-transformers
