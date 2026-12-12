@@ -660,6 +660,111 @@ def predict_dataset(dataset_id: str):
         )
 
 
+
+# --------------------------------------------------
+# 7. GROUPED MITRE / RAG / OLLAMA INVESTIGATIONS
+# --------------------------------------------------
+
+@router.post("/{dataset_id}/investigations")
+def investigate_detected_attacks(dataset_id: str):
+    """Return one investigation for each distinct detected attack label."""
+    folder = get_dataset_folder(dataset_id)
+    metadata = get_metadata(folder)
+    prediction_path = folder / "predictions.csv"
+    if not prediction_path.exists():
+        raise HTTPException(status_code=409, detail="Run prediction before investigation.")
+
+    rows = pd.read_csv(prediction_path)
+    if rows.empty or not {"status", "attack_type"}.issubset(rows.columns):
+        return {"dataset_id": dataset_id, "attack_type_count": 0, "investigations": []}
+
+    attacks = rows[(rows["status"].astype(str).str.lower() == "attack")
+                   & rows["attack_type"].notna()]
+    if attacks.empty:
+        return {"dataset_id": dataset_id, "attack_type_count": 0,
+                "total_attack_flows": 0, "investigations": [],
+                "message": "No attack classes were detected; BENIGN rows do not generate alerts."}
+
+    member2_root = ROOT / "member2"
+    if str(member2_root) not in sys.path:
+        sys.path.insert(0, str(member2_root))
+    try:
+        from investigation.alert_schema import SecurityAlert
+        from investigation.investigator import investigate_alert
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=("Investigation stack could not load. Install member2/requirements.txt, 
+                    "including faiss-cpu and sentence-transformers. "
+                    f"Import error: {type(exc).__name__}: {exc}"),
+        )
+
+    def safe_text(value):
+        return str(value) if value is not None and pd.notna(value) else None
+
+    def safe_int(value):
+        try:
+            return int(value) if value is not None and pd.notna(value) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    reports = []
+    for attack_type, group in attacks.groupby("attack_type", sort=True):
+        confidences = pd.to_numeric(group.get("confidence"), errors="coerce").dropna()
+        average_confidence = float(confidences.mean()) if not confidences.empty else 0.0
+        first = group.iloc[0]
+        alert = SecurityAlert(
+            alert_id=f"DATASET-{dataset_id[:8]}-{uuid.uuid4().hex[:8].upper()}",
+            timestamp=pd.Timestamp.utcnow().isoformat(),
+            source_ip=safe_text(first.get("source_ip")),
+            destination_ip=safe_text(first.get("destination_ip")),
+            source_port=safe_int(first.get("Source Port")),
+            destination_port=safe_int(first.get("Destination Port")),
+            protocol=safe_text(first.get("Protocol")),
+            attack_type=str(attack_type),
+            label=str(attack_type),
+            confidence=max(0.0, min(1.0, average_confidence)),
+            average_confidence=max(0.0, min(1.0, average_confidence)),
+            occurrence_count=int(len(group)),
+            dataset=metadata.get("filename", "uploaded CSV"),
+        )
+        try:
+            report = investigate_alert(alert)
+        except Exception as exc:
+            report = {
+                "investigation_id": f"INV-{alert.alert_id}",
+                "alert_id": alert.alert_id,
+                "attack_type": str(attack_type),
+                "occurrence_count": int(len(group)),
+                "average_confidence": average_confidence,
+                "severity": "undetermined",
+                "summary": "Detection succeeded, but this investigation failed.",
+                "observed_facts": [f"{attack_type} predicted in {len(group)} flow record(s)."],
+                "mitre_technique": {},
+                "evidence": [],
+                "recommendations": ["Review the matching flows and associated logs.",
+                                    "Check RAG/Ollama service status and retry."],
+                "uncertainties": [f"{type(exc).__name__}: {exc}"],
+                "rag_status": "failed",
+                "llm_status": "failed",
+            }
+        report["attack_type"] = str(attack_type)
+        report["occurrence_count"] = int(len(group))
+        report["average_confidence"] = average_confidence
+        report["sample_rows"] = make_json_safe(group.head(5).drop(
+            columns=["status", "prediction", "attack_type", "confidence"],
+            errors="ignore").to_dict(orient="records"))
+        reports.append(make_json_safe(report))
+
+    return make_json_safe({
+        "dataset_id": dataset_id,
+        "filename": metadata.get("filename"),
+        "attack_type_count": len(reports),
+        "total_attack_flows": int(len(attacks)),
+        "investigations": reports,
+        "message": f"Generated one report for each of {len(reports)} detected attack type(s).",
+    })
+
 # --------------------------------------------------
 # 7. DOWNLOAD PREDICTION RESULTS
 # --------------------------------------------------
