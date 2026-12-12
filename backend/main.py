@@ -1,5 +1,7 @@
 from typing import Any, Literal
 
+from backend.dataset_api import router as dataset_router
+from backend.live_capture_api import router as live_capture_router
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
@@ -25,6 +27,7 @@ from backend.schemas.investigation import (
 )
 from backend.app.services.investigation_engine import investigate_incident
 from response.engine import evaluate_incident
+from backend.dataset_api import router as dataset_router
 
 
 app = FastAPI(
@@ -32,6 +35,11 @@ app = FastAPI(
     description="Security Operations, Threat Investigation, and Response Backend",
     version="1.4.0",
 )
+app.include_router(dataset_router)
+app.include_router(live_capture_router)
+
+# Register dataset upload, inspection, prediction and export endpoints.
+app.include_router(dataset_router)
 
 
 # -------------------- CORS --------------------

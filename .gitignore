@@ -21,3 +21,62 @@ node_modules/
 # Build output
 dist/
 
+
+# Raw CIC-IDS2017 datasets
+*WorkingHours*.csv
+*Tuesday*.csv
+*Wednesday*.csv
+*Thursday*.csv
+*Friday*.csv
+
+# Processed datasets
+*_processed.csv
+training_processed.csv
+validation_processed.csv
+test_processed.csv
+synthetic_nids_comparison_dataset.csv
+
+# Other large datasets and network captures
+dataset/
+datasets/
+raw_data/
+processed_data/
+uploads/
+*.pcap
+*.pcapng
+
+# Python environments and caches
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# Secrets
+.env.*
+!.env.example
+
+# Generated logs
+*.log
+
+# Backup files
+*.bak
+*.before_preprocessing_fix
+*_backup_*/
+
+# ZIP archives and packaged backups
+*.zip
+
+# Temporary backup source files
+backend/main_before_dataset_api.py
+dashboard/src/App_backup_*.jsx
+
+# Temporary testing scripts
+check_login.py
+check_model_classes.py
+
+# Dashboard backup folders
+dashboard/*backup*/
+
+# Database backup files
+*.dump
+*.sql.bak
