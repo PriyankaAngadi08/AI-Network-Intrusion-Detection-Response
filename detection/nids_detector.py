@@ -4,6 +4,8 @@ import joblib
 import numpy as np
 import pandas as pd
 import csv
+
+from detection.preprocessing_utils import preprocess_network_traffic
 from datetime import datetime
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -63,6 +65,13 @@ class NIDSDetector:
         print("Class names:", self.model.classes_)
 
     def validate_input(self, data):
+        """
+        Apply the exact training-time preprocessing pipeline.
+
+        The Decision Tree was trained on StandardScaler-transformed
+        features. Feeding raw flow values directly into the tree causes
+        incorrect class predictions, even when all 70 columns are present.
+        """
         if not isinstance(data, (dict, pd.DataFrame)):
             raise TypeError("Input must be a dictionary or pandas DataFrame.")
         if isinstance(data, dict):
@@ -75,23 +84,18 @@ class NIDSDetector:
             if feature not in data.columns
         ]
         if missing_features:
-            raise ValueError(f"Missing required features: {missing_features}")
+            raise ValueError(
+                f"Missing required features: {missing_features[:20]}"
+            )
 
-        data = data[self.feature_columns].copy()
-        for feature in self.feature_columns:
-            data[feature] = pd.to_numeric(data[feature], errors="coerce")
-        data = data.replace([np.inf, -np.inf], np.nan)
-
-        for feature in INVALID_NEGATIVE_FEATURES:
-            if feature in data.columns:
-                data.loc[data[feature] < 0, feature] = np.nan
-
-        for feature in self.feature_columns:
-            data[feature] = data[feature].fillna(self.medians[feature])
-
-        if not np.isfinite(data.to_numpy(dtype=float)).all():
-            raise ValueError("Input contains unresolved invalid values.")
-        return data
+        # Reuses saved training medians and StandardScaler. Never fit on
+        # uploaded/test data.
+        scaled = preprocess_network_traffic(data[self.feature_columns].copy())
+        if scaled.shape[1] != self.model.n_features_in_:
+            raise ValueError("Preprocessed feature count does not match model.")
+        if not np.isfinite(scaled.to_numpy(dtype=float)).all():
+            raise ValueError("Preprocessing produced invalid model inputs.")
+        return scaled
 
     def detect(self, data):
         try:
