@@ -837,6 +837,7 @@ const anomalyThreshold = 1.317503714561453;
     setSelectedDataset(null);
     setDatasetPredictions([]);
     setDetectionData(null);
+    setAttackInvestigations([]);
     setDetectionSearch("");
     setAnalyticsComparisons([]);
     setAnalyticsMessage("");
