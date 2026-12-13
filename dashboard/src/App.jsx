@@ -283,7 +283,7 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, [token, selectedAlertId, investigation]);
+  }, [token, selectedAlertId, investigation, selectedDataset?.dataset_id]);
 
   // -------------------- SELECT ALERT --------------------
 
@@ -614,11 +614,11 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
           token
         );
         const savedRows = getRows(savedDatasetAlerts.alerts);
+        await loadOverview();
         setAlerts(savedRows.map((item) => ({
           ...item,
           report_data: item.report_data ?? {},
         })));
-        await loadOverview();
         setDatasetMessage(
           `Classification complete (${data.predicted_rows ?? data.total_rows} rows). Generated ${investigationData.attack_type_count ?? array(investigationData.investigations).length} attack investigation report(s).`
         );
