@@ -105,6 +105,7 @@ class NIDSDetector:
             predictions = self.model.predict(features)
             probabilities = self.model.predict_proba(features)
             results = []
+            log_rows = []
 
             for index, prediction in enumerate(predictions):
                 confidence = float(np.max(probabilities[index]))
@@ -122,8 +123,11 @@ class NIDSDetector:
                 for key, values in ip_metadata.items():
                     result[key] = values[index]
 
-                self.log_detection(result)
+                log_rows.append(result)
                 results.append(result)
+
+            # One append/open operation per batch instead of one per flow.
+            self.log_detections(log_rows)
             return results
         except Exception as error:
             self.log_error(error, type(error).__name__)
@@ -144,26 +148,30 @@ class NIDSDetector:
                 "error_message": str(error)
             })
 
-    def log_detection(self, result):
+    def log_detections(self, results):
+        if not results:
+            return
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         file_exists = LOG_FILE.exists()
+        fieldnames = [
+            "timestamp", "status", "prediction",
+            "attack_type", "confidence"
+        ]
+        timestamp = datetime.now().isoformat(timespec="seconds")
         with open(LOG_FILE, "a", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(
-                file,
-                fieldnames=[
-                    "timestamp", "status", "prediction",
-                    "attack_type", "confidence"
-                ]
-            )
+            writer = csv.DictWriter(file, fieldnames=fieldnames)
             if not file_exists:
                 writer.writeheader()
-            writer.writerow({
-                "timestamp": datetime.now().isoformat(timespec="seconds"),
-                "status": result["status"],
-                "prediction": result["prediction"],
-                "attack_type": result["attack_type"],
-                "confidence": result["confidence"]
-            })
+            writer.writerows([
+                {
+                    "timestamp": timestamp,
+                    "status": result["status"],
+                    "prediction": result["prediction"],
+                    "attack_type": result["attack_type"],
+                    "confidence": result["confidence"],
+                }
+                for result in results
+            ])
 
 if __name__ == "__main__":
     detector = NIDSDetector()
