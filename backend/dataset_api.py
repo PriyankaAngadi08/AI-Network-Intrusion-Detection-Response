@@ -1,4 +1,5 @@
 
+from datetime import datetime, timezone
 from importlib import metadata
 from importlib.metadata import metadata
 import json
@@ -352,20 +353,20 @@ async def upload_dataset(file: UploadFile = File(...)):
 
 @router.get("/")
 def list_datasets():
-
-    datasets = []
-
+    """List datasets newest first so the dashboard can restore the latest alert context."""
+    dataset_entries = []
     for folder in UPLOAD_DIR.iterdir():
-
         if folder.is_dir() and (folder / "metadata.json").exists():
+            metadata = get_metadata(folder)
+            metadata["uploaded_at"] = datetime.fromtimestamp(
+                folder.stat().st_mtime, tz=timezone.utc
+            ).isoformat()
+            dataset_entries.append(metadata)
 
-            datasets.append(
-                get_metadata(folder)
-            )
-
+    dataset_entries.sort(key=lambda item: item.get("uploaded_at", ""), reverse=True)
     return make_json_safe({
-        "total": len(datasets),
-        "datasets": datasets
+        "total": len(dataset_entries),
+        "datasets": dataset_entries
     })
 
 
