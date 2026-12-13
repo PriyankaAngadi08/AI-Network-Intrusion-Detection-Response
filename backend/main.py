@@ -27,7 +27,6 @@ from backend.schemas.investigation import (
 )
 from backend.app.services.investigation_engine import investigate_incident
 from response.engine import evaluate_incident
-from backend.dataset_api import router as dataset_router
 
 
 app = FastAPI(
@@ -37,9 +36,6 @@ app = FastAPI(
 )
 app.include_router(dataset_router)
 app.include_router(live_capture_router)
-
-# Register dataset upload, inspection, prediction and export endpoints.
-app.include_router(dataset_router)
 
 
 # -------------------- CORS --------------------
