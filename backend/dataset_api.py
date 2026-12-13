@@ -61,6 +61,15 @@ MAX_FILE_SIZE = 25 * 1024 * 1024
 
 MAX_PREDICTION_ROWS = 100000
 
+# Reuse the fitted classifier across API requests in this process.
+_DECISION_TREE_DETECTOR = None
+
+def get_decision_tree_detector():
+    global _DECISION_TREE_DETECTOR
+    if _DECISION_TREE_DETECTOR is None:
+        _DECISION_TREE_DETECTOR = NIDSDetector()
+    return _DECISION_TREE_DETECTOR
+
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -458,7 +467,7 @@ def predict_dataset(dataset_id: str):
         # STEP 3: DECISION TREE CLASSIFICATION
         # ------------------------------------------
 
-        decision_tree = NIDSDetector()
+        decision_tree = get_decision_tree_detector()
         print("MODEL SUPPORTED ATTACK CLASSES:", decision_tree.model.classes_)
 
         decision_tree_results = decision_tree.detect(
