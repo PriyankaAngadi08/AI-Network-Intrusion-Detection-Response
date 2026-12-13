@@ -286,7 +286,14 @@ function App() {
       );
 
       // Find the investigation linked to this incident.
-      const linkedInvestigation = investigations.find(
+      // Refresh the list before resolving the linked report. This also
+      // covers alerts created by the most recent dataset investigation.
+      const latestInvestigationRows = getRows(
+        await request("/investigations", {}, token)
+      );
+      setInvestigations(latestInvestigationRows);
+
+      const linkedInvestigation = latestInvestigationRows.find(
         (item) => Number(item.incident_id) === Number(detail.id)
       );
 
@@ -582,6 +589,9 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
           token
         );
         setAttackInvestigations(array(investigationData.investigations));
+        // Dataset investigations are persisted by the backend; refresh the
+        // database-backed Security Alerts and Overview pages immediately.
+        await loadOverview();
         setDatasetMessage(
           `Classification complete (${data.predicted_rows ?? data.total_rows} rows). Generated ${investigationData.attack_type_count ?? array(investigationData.investigations).length} attack investigation report(s).`
         );
