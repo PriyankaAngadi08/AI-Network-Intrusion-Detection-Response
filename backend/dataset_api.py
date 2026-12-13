@@ -801,8 +801,9 @@ def investigate_detected_attacks(dataset_id: str, db=Depends(get_db)):
         )[:4000]
 
         # Idempotency: one dataset incident per detected attack class.
+        dataset_marker = f"[dataset:{dataset_id}]"
         incident = db.query(Incident).filter(
-            Incident.description.like(f"[dataset:{dataset_id}]%")
+            Incident.description.like(f"{dataset_marker}%")
         ).filter(Incident.attack_type == str(attack_type)).first()
 
         if incident is None:
@@ -824,9 +825,17 @@ def investigate_detected_attacks(dataset_id: str, db=Depends(get_db)):
             incident.confidence = confidence_value
             incident.description = f"[dataset:{dataset_id}] {description}"
 
+        # Each dataset/attack incident must own its own investigation record.
+        # The unique incident_id constraint prevents accidental cross-linking.
         investigation = db.query(Investigation).filter(
             Investigation.incident_id == incident.id
         ).first()
+
+        report["dataset_id"] = dataset_id
+        report["dataset_filename"] = dataset_name
+        report["attack_type"] = str(attack_type)
+        report["occurrence_count"] = int(len(group))
+        report["average_confidence"] = average_confidence
 
         if investigation is None:
             investigation = Investigation(
@@ -839,6 +848,7 @@ def investigate_detected_attacks(dataset_id: str, db=Depends(get_db)):
         else:
             investigation.report_data = make_json_safe(report)
             investigation.processing_status = "COMPLETED"
+            investigation.workflow_status = investigation.workflow_status or "NEW"
 
         db.flush()
         report["database_incident_id"] = incident.id
@@ -862,6 +872,58 @@ def investigate_detected_attacks(dataset_id: str, db=Depends(get_db)):
         "investigations": reports,
         "message": f"Saved {len(reports)} grouped attack alert(s) and linked investigation report(s).",
     })
+
+@router.get("/{dataset_id}/alerts")
+def get_dataset_alerts(dataset_id: str, db=Depends(get_db)):
+    """Return only the incidents and linked investigations for this dataset."""
+    folder = get_dataset_folder(dataset_id)
+    marker = f"[dataset:{dataset_id}]"
+    incidents = (
+        db.query(Incident)
+        .filter(Incident.description.like(f"{marker}%"))
+        .order_by(Incident.id.desc())
+        .all()
+    )
+    results = []
+    for incident in incidents:
+        investigation = (
+            db.query(Investigation)
+            .filter(Investigation.incident_id == incident.id)
+            .first()
+        )
+        report = investigation.report_data if investigation and isinstance(
+            investigation.report_data, dict
+        ) else {}
+        results.append({
+            "id": incident.id,
+            "alert_id": incident.id,
+            "incident_id": incident.id,
+            "source_ip": incident.source_ip,
+            "destination_ip": incident.destination_ip,
+            "attack_type": incident.attack_type,
+            "severity": incident.severity,
+            "confidence": incident.confidence,
+            "detection_confidence": report.get(
+                "detection_confidence", incident.confidence
+            ),
+            "description": incident.description.removeprefix(f"{marker} ").strip(),
+            "status": incident.status,
+            "created_at": incident.created_at,
+            "dataset_id": dataset_id,
+            "dataset": report.get("dataset", get_metadata(folder).get("filename")),
+            "occurrence_count": report.get("occurrence_count"),
+            "average_confidence": report.get("average_confidence"),
+            "investigation_id": investigation.id if investigation else None,
+            "processing_status": investigation.processing_status if investigation else "NOT_STARTED",
+            "workflow_status": investigation.workflow_status if investigation else "NEW",
+            "report_data": report,
+        })
+    return make_json_safe({
+        "dataset_id": dataset_id,
+        "alert_count": len(results),
+        "alerts": results,
+    })
+
 
 # --------------------------------------------------
 # 7. DOWNLOAD PREDICTION RESULTS
