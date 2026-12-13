@@ -929,8 +929,12 @@ const anomalyThreshold = 1.317503714561453;
   const report = investigation ?? {};
 
   const iocs = array(report.iocs);
-  const techniques = array(report.mitre_technique);
-  const evidence = array(report.evidence);
+  const techniques = array(
+    report.mitre_technique?.technique_id || report.mitre_technique?.technique_name
+      ? [report.mitre_technique]
+      : report.mitre_technique
+  );
+  const evidence = array(report.retrieved_evidence ?? report.evidence);
   const sources = array(report.sources);
   const uncertainties = array(report.uncertainties);
   const recommendations = array(report.recommendations);
