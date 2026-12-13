@@ -459,7 +459,7 @@ async function uploadDataset(event) {
 
   setDatasetBusy(true);
   setDatasetError("");
-  setDatasetMessage("");
+  setDatasetMessage("Uploading CSV and running Decision Tree classification...");
 
   try {
     const form = new FormData();
@@ -573,7 +573,8 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
       );
       setDatasetPredictions(array(data.predictions));
 
-      // One report per predicted attack class; BENIGN rows do not generate alerts.
+      // Classification is already available. Investigations are the more expensive second stage.
+      setDatasetMessage("Decision Tree classification completed. Generating attack investigations...");
       try {
         const investigationData = await request(
           '/api/v1/datasets/' + datasetId + '/investigations',
@@ -581,6 +582,9 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
           token
         );
         setAttackInvestigations(array(investigationData.investigations));
+        setDatasetMessage(
+          `Classification complete (${data.predicted_rows ?? data.total_rows} rows). Generated ${investigationData.attack_type_count ?? array(investigationData.investigations).length} attack investigation report(s).`
+        );
       } catch (investigationError) {
         setAttackInvestigations([]);
         setDatasetMessage('Classification completed. AI investigation unavailable: ' + investigationError.message);
