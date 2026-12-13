@@ -205,7 +205,6 @@ function App() {
         const linkedInvestigation = investigationRows.find(
           (item) => Number(item.incident_id) === Number(incident.id)
         );
-
         return {
           ...incident,
           alert_id: incident.id,
@@ -215,10 +214,30 @@ function App() {
             linkedInvestigation?.processing_status ?? "NOT_STARTED",
           workflow_status:
             linkedInvestigation?.workflow_status ?? "NEW",
+          report_data: linkedInvestigation?.report_data ?? {},
         };
       });
 
-      setAlerts(alertRows);
+      // Keep Security Alerts focused on the selected dataset when one has
+      // completed investigation; fall back to all historical incidents otherwise.
+      let datasetAlertRows = [];
+      if (selectedDataset?.dataset_id) {
+        try {
+          const datasetAlertData = await request(
+            `/api/v1/datasets/${encodeURIComponent(selectedDataset.dataset_id)}/alerts`,
+            {},
+            token
+          );
+          datasetAlertRows = getRows(datasetAlertData.alerts);
+        } catch (datasetAlertError) {
+          console.warn("Could not load dataset-specific alerts:", datasetAlertError);
+        }
+      }
+
+      const mergedAlerts = datasetAlertRows.length
+        ? datasetAlertRows
+        : alertRows;
+      setAlerts(mergedAlerts);
 
       if (
         selectedAlertId != null &&
@@ -589,8 +608,16 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
           token
         );
         setAttackInvestigations(array(investigationData.investigations));
-        // Dataset investigations are persisted by the backend; refresh the
-        // database-backed Security Alerts and Overview pages immediately.
+        const savedDatasetAlerts = await request(
+          `/api/v1/datasets/${datasetId}/alerts`,
+          {},
+          token
+        );
+        const savedRows = getRows(savedDatasetAlerts.alerts);
+        setAlerts(savedRows.map((item) => ({
+          ...item,
+          report_data: item.report_data ?? {},
+        })));
         await loadOverview();
         setDatasetMessage(
           `Classification complete (${data.predicted_rows ?? data.total_rows} rows). Generated ${investigationData.attack_type_count ?? array(investigationData.investigations).length} attack investigation report(s).`
@@ -1800,9 +1827,14 @@ const anomalyThreshold = 1.317503714561453;
                 </span>
 
                 <span className="muted">
-                  Dataset: {display(item.dataset)} · Confidence:{" "}
-                  {confidence(item.detection_confidence)}
+                  Dataset: {display(item.dataset ?? item.report_data?.dataset)} · Confidence:{" "}
+                  {confidence(item.detection_confidence ?? item.confidence)}
                 </span>
+                {item.occurrence_count != null && (
+                  <span className="muted">
+                    Detected flows: {Number(item.occurrence_count).toLocaleString()}
+                  </span>
+                )}
 
                 <span className="muted">
                   Workflow: {display(item.workflow_status)} · Report:{" "}
