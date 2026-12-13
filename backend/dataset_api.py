@@ -34,6 +34,9 @@ if str(ROOT) not in sys.path:
 
 from backend.auth import get_current_admin
 from detection.nids_detector import NIDSDetector
+from backend.database import get_db
+from backend.models.incident import Incident
+from backend.models.investigation import Investigation
 
 try:
     from detection.autoencoder_detector import AutoencoderDetector
@@ -675,8 +678,8 @@ def predict_dataset(dataset_id: str):
 # --------------------------------------------------
 
 @router.post("/{dataset_id}/investigations")
-def investigate_detected_attacks(dataset_id: str):
-    """Return one investigation for each distinct detected attack label."""
+def investigate_detected_attacks(dataset_id: str, db=Depends(get_db)):
+    """Generate grouped reports and persist them for the Security Alerts workspace."""
     folder = get_dataset_folder(dataset_id)
     metadata = get_metadata(folder)
     prediction_path = folder / "predictions.csv"
@@ -684,11 +687,15 @@ def investigate_detected_attacks(dataset_id: str):
         raise HTTPException(status_code=409, detail="Run prediction before investigation.")
 
     rows = pd.read_csv(prediction_path)
-    if rows.empty or not {"status", "attack_type"}.issubset(rows.columns):
-        return {"dataset_id": dataset_id, "attack_type_count": 0, "investigations": []}
+    required_columns = {"status", "attack_type"}
+    if rows.empty or not required_columns.issubset(rows.columns):
+        return {"dataset_id": dataset_id, "attack_type_count": 0, "total_attack_flows": 0,
+                "investigations": [], "message": "No prediction rows are available."}
 
-    attacks = rows[(rows["status"].astype(str).str.lower() == "attack")
-                   & rows["attack_type"].notna()]
+    attacks = rows[
+        (rows["status"].astype(str).str.lower() == "attack")
+        & rows["attack_type"].notna()
+    ]
     if attacks.empty:
         return {"dataset_id": dataset_id, "attack_type_count": 0,
                 "total_attack_flows": 0, "investigations": [],
@@ -703,9 +710,11 @@ def investigate_detected_attacks(dataset_id: str):
     except Exception as exc:
         raise HTTPException(
             status_code=503,
-            detail=("Investigation stack could not load. Install member2/requirements.txt, 
-                    "including faiss-cpu and sentence-transformers. "
-                    f"Import error: {type(exc).__name__}: {exc}"),
+            detail=(
+                "Investigation stack could not load. Install member2/requirements.txt, "
+                "including faiss-cpu and sentence-transformers. "
+                f"Import error: {type(exc).__name__}: {exc}"
+            ),
         )
 
     def safe_text(value):
@@ -717,11 +726,20 @@ def investigate_detected_attacks(dataset_id: str):
         except (TypeError, ValueError, OverflowError):
             return None
 
+    def safe_float(value, default=0.0):
+        try:
+            result = float(value)
+            return result if np.isfinite(result) else default
+        except (TypeError, ValueError, OverflowError):
+            return default
+
     reports = []
+    dataset_name = metadata.get("filename", "uploaded CSV")
     for attack_type, group in attacks.groupby("attack_type", sort=True):
         confidences = pd.to_numeric(group.get("confidence"), errors="coerce").dropna()
         average_confidence = float(confidences.mean()) if not confidences.empty else 0.0
         first = group.iloc[0]
+
         alert = SecurityAlert(
             alert_id=f"DATASET-{dataset_id[:8]}-{uuid.uuid4().hex[:8].upper()}",
             timestamp=pd.Timestamp.utcnow().isoformat(),
@@ -735,8 +753,9 @@ def investigate_detected_attacks(dataset_id: str):
             confidence=max(0.0, min(1.0, average_confidence)),
             average_confidence=max(0.0, min(1.0, average_confidence)),
             occurrence_count=int(len(group)),
-            dataset=metadata.get("filename", "uploaded CSV"),
+            dataset=dataset_name,
         )
+
         try:
             report = investigate_alert(alert)
         except Exception as exc:
@@ -757,21 +776,91 @@ def investigate_detected_attacks(dataset_id: str):
                 "rag_status": "failed",
                 "llm_status": "failed",
             }
+
         report["attack_type"] = str(attack_type)
         report["occurrence_count"] = int(len(group))
         report["average_confidence"] = average_confidence
-        report["sample_rows"] = make_json_safe(group.head(5).drop(
-            columns=["status", "prediction", "attack_type", "confidence"],
-            errors="ignore").to_dict(orient="records"))
+        report["sample_rows"] = make_json_safe(
+            group.head(5).drop(
+                columns=["status", "prediction", "attack_type", "confidence"],
+                errors="ignore",
+            ).to_dict(orient="records")
+        )
+
+        severity_text = str(report.get("severity") or "medium").upper()
+        if severity_text not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+            severity_text = "MEDIUM"
+
+        source_ip = safe_text(first.get("source_ip"))
+        destination_ip = safe_text(first.get("destination_ip"))
+        confidence_value = max(0.0, min(1.0, safe_float(average_confidence)))
+
+        description = (
+            f"{attack_type}: {len(group)} flow record(s) detected in "
+            f"{dataset_name}. {report.get('summary', '')}"
+        )[:4000]
+
+        # Idempotency: one dataset incident per detected attack class.
+        incident = db.query(Incident).filter(
+            Incident.description.like(f"[dataset:{dataset_id}]%")
+        ).filter(Incident.attack_type == str(attack_type)).first()
+
+        if incident is None:
+            incident = Incident(
+                source_ip=source_ip,
+                destination_ip=destination_ip,
+                attack_type=str(attack_type)[:100],
+                severity=severity_text,
+                confidence=confidence_value,
+                description=f"[dataset:{dataset_id}] {description}",
+                status="OPEN",
+            )
+            db.add(incident)
+            db.flush()
+        else:
+            incident.source_ip = source_ip
+            incident.destination_ip = destination_ip
+            incident.severity = severity_text
+            incident.confidence = confidence_value
+            incident.description = f"[dataset:{dataset_id}] {description}"
+
+        investigation = db.query(Investigation).filter(
+            Investigation.incident_id == incident.id
+        ).first()
+
+        if investigation is None:
+            investigation = Investigation(
+                incident_id=incident.id,
+                report_data=make_json_safe(report),
+                processing_status="COMPLETED",
+                workflow_status="NEW",
+            )
+            db.add(investigation)
+        else:
+            investigation.report_data = make_json_safe(report)
+            investigation.processing_status = "COMPLETED"
+
+        db.flush()
+        report["database_incident_id"] = incident.id
+        report["database_investigation_id"] = investigation.id
         reports.append(make_json_safe(report))
+
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not save dataset alerts and investigations: {type(exc).__name__}: {exc}",
+        )
 
     return make_json_safe({
         "dataset_id": dataset_id,
-        "filename": metadata.get("filename"),
+        "filename": dataset_name,
         "attack_type_count": len(reports),
         "total_attack_flows": int(len(attacks)),
         "investigations": reports,
-        "message": f"Generated one report for each of {len(reports)} detected attack type(s).",
+        "message": f"Saved {len(reports)} grouped attack alert(s) and linked investigation report(s).",
     })
 
 # --------------------------------------------------
