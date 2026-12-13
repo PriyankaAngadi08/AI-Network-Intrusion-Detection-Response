@@ -316,13 +316,20 @@ function App() {
         (item) => Number(item.incident_id) === Number(detail.id)
       );
 
+      const linkedReport = linkedInvestigation?.report_data ?? {};
       setAlertDetails({
         ...detail,
+        ...Object.fromEntries(
+          Object.entries(linkedReport).filter(([, value]) => value != null)
+        ),
         alert_id: detail.id,
-        detection_confidence: detail.confidence,
+        detection_confidence:
+          linkedReport.detection_confidence ?? detail.confidence,
         investigation_id: linkedInvestigation?.id ?? null,
-        label: detail.label ?? detail.attack_type,
-        dataset: detail.dataset ?? null,
+        label: linkedReport.label ?? detail.attack_type,
+        dataset: linkedReport.dataset ?? null,
+        occurrence_count: linkedReport.occurrence_count ?? null,
+        average_confidence: linkedReport.average_confidence ?? null,
       });
 
       if (linkedInvestigation) {
@@ -471,6 +478,9 @@ function App() {
       const data = await request("/api/v1/datasets/", {}, token);
       const rows = getRows(data);
       setDatasets(rows);
+      // Restore the latest uploaded dataset after a browser refresh/login.
+      // Preserve an explicitly selected dataset once the user has chosen one.
+      setSelectedDataset((current) => current ?? rows[0] ?? null);
     } catch (err) {
       setDatasetError(`Could not load datasets: ${err.message}`);
     } finally {
