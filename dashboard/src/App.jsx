@@ -1636,6 +1636,7 @@ const anomalyThreshold = 1.317503714561453;
                 <tr>
                   <th>Action ID</th>
                   <th>Incident</th>
+                  <th>Attack / Severity</th>
                   <th>Recommendation</th>
                   <th>Priority</th>
                   <th>Approval</th>
