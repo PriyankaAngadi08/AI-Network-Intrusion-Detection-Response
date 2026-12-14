@@ -38,6 +38,8 @@ from detection.nids_detector import NIDSDetector
 from backend.database import get_db
 from backend.models.incident import Incident
 from backend.models.investigation import Investigation
+from backend.models.response_action import ResponseAction
+from response.engine import evaluate_incident
 
 try:
     from detection.autoencoder_detector import AutoencoderDetector
@@ -825,6 +827,22 @@ def investigate_detected_attacks(dataset_id: str, db=Depends(get_db)):
             incident.severity = severity_text
             incident.confidence = confidence_value
             incident.description = f"[dataset:{dataset_id}] {description}"
+
+        # Create one pending response recommendation per incident.
+        # Reprocessing the same dataset updates the incident without duplicating actions.
+        existing_action = db.query(ResponseAction).filter(
+            ResponseAction.incident_id == incident.id
+        ).first()
+        if existing_action is None:
+            recommendation = evaluate_incident(incident)
+            db.add(ResponseAction(
+                incident_id=incident.id,
+                recommended_action=recommendation["recommended_action"],
+                priority=recommendation["priority"],
+                approval_status="PENDING",
+                execution_status="NOT_EXECUTED",
+                notes="Awaiting administrator review.",
+            ))
 
         # Each dataset/attack incident must own its own investigation record.
         # The unique incident_id constraint prevents accidental cross-linking.
