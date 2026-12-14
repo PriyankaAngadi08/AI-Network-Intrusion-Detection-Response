@@ -1627,8 +1627,7 @@ const anomalyThreshold = 1.317503714561453;
 
         {responseActions.length === 0 ? (
           <p className="muted">
-            No response actions found. Create a response recommendation from
-            the backend to see it here.
+            No response recommendations yet. Upload and classify a dataset, or create an incident, to generate recommendations for administrator review.
           </p>
         ) : (
           <div className="table-wrap">
@@ -1650,7 +1649,23 @@ const anomalyThreshold = 1.317503714561453;
                   <tr key={action.id}>
                     <td>#{action.id}</td>
                     <td>#{action.incident_id}</td>
-                    <td>{display(action.recommended_action)}</td>
+                    <td>
+                      <strong>{display(action.attack_type)}</strong>
+                      <div className="muted">
+                        {display(action.severity)} · {display(action.source_ip)}
+                      </div>
+                    </td>
+                    <td>
+                      {action.recommended_action === "INVESTIGATE_AND_REQUEST_ADMIN_REVIEW"
+                        ? "Investigate and request administrator review"
+                        : action.recommended_action === "ISOLATION_REQUIRES_ADMIN_APPROVAL"
+                          ? "Consider host isolation (administrator approval required)"
+                          : action.recommended_action === "INVESTIGATE_AND_MONITOR"
+                            ? "Investigate and monitor"
+                            : action.recommended_action === "LOG_AND_MONITOR"
+                              ? "Log and monitor"
+                              : display(action.recommended_action)}
+                    </td>
                     <td>{display(action.priority)}</td>
                     <td>
                       <span
@@ -1662,7 +1677,15 @@ const anomalyThreshold = 1.317503714561453;
                       </span>
                     </td>
                     <td>{display(action.execution_status)}</td>
-                    <td>{display(action.notes)}</td>
+                    <td>
+                      {display(action.notes)}
+                      {action.reviewed_by && (
+                        <div className="muted">
+                          Reviewed by {display(action.reviewed_by)}
+                          {action.reviewed_at ? " · " + new Date(action.reviewed_at).toLocaleString() : ""}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       {action.approval_status === "PENDING" ? (
                         <div className="toolbar">
