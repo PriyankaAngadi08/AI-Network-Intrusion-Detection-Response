@@ -137,6 +137,18 @@ def create_incident(
 
     try:
         db.add(incident)
+        db.flush()
+
+        recommendation = evaluate_incident(incident)
+        db.add(ResponseAction(
+            incident_id=incident.id,
+            recommended_action=recommendation["recommended_action"],
+            priority=recommendation["priority"],
+            approval_status="PENDING",
+            execution_status="NOT_EXECUTED",
+            notes="Awaiting administrator review.",
+        ))
+
         db.commit()
         db.refresh(incident)
         return incident
@@ -267,19 +279,33 @@ def get_response_actions(
         select(ResponseAction).order_by(ResponseAction.id.desc())
     ).all()
 
-    return [
-        {
+    results = []
+    for action in actions:
+        latest_review = db.scalar(
+            select(AuditLog)
+            .where(AuditLog.response_action_id == action.id)
+            .order_by(AuditLog.reviewed_at.desc())
+        )
+        incident = db.get(Incident, action.incident_id)
+
+        # The audit log is the source of truth for administrator decisions.
+        # Old status values without a matching audit entry are treated as pending.
+        results.append({
             "id": action.id,
             "incident_id": action.incident_id,
+            "attack_type": incident.attack_type if incident else "Unknown",
+            "severity": incident.severity if incident else "Unknown",
+            "source_ip": incident.source_ip if incident else "Unknown",
             "recommended_action": action.recommended_action,
             "priority": action.priority,
-            "approval_status": action.approval_status,
+            "approval_status": latest_review.decision if latest_review else "PENDING",
             "execution_status": action.execution_status,
-            "notes": action.notes,
+            "notes": latest_review.notes if latest_review else "Awaiting administrator review.",
+            "reviewed_by": latest_review.admin_username if latest_review else None,
+            "reviewed_at": latest_review.reviewed_at if latest_review else None,
             "created_at": action.created_at,
-        }
-        for action in actions
-    ]
+        })
+    return results
 
 
 @app.post(
@@ -300,7 +326,10 @@ def review_response_action(
             detail="Response action not found",
         )
 
-    if action.approval_status != "PENDING":
+    existing_review = db.scalar(
+        select(AuditLog).where(AuditLog.response_action_id == action.id)
+    )
+    if existing_review is not None:
         raise HTTPException(
             status_code=409,
             detail="This response action has already been reviewed",
