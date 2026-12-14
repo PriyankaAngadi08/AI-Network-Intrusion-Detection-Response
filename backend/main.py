@@ -233,15 +233,31 @@ def create_response_action(
             detail="Incident not found",
         )
 
-    recommendation = evaluate_incident(incident)
+    existing_action = db.scalar(
+        select(ResponseAction)
+        .where(ResponseAction.incident_id == incident.id)
+        .order_by(ResponseAction.id.desc())
+    )
+    if existing_action is not None:
+        return {
+            "message": "A response recommendation already exists for this incident",
+            "response_action_id": existing_action.id,
+            "incident_id": existing_action.incident_id,
+            "recommended_action": existing_action.recommended_action,
+            "priority": existing_action.priority,
+            "approval_status": existing_action.approval_status,
+            "execution_status": existing_action.execution_status,
+            "created_at": existing_action.created_at,
+        }
 
+    recommendation = evaluate_incident(incident)
     action = ResponseAction(
         incident_id=incident.id,
         recommended_action=recommendation["recommended_action"],
         priority=recommendation["priority"],
         approval_status="PENDING",
         execution_status="NOT_EXECUTED",
-        notes="Recommendation saved; no security action executed.",
+        notes="Awaiting administrator review.",
     )
 
     try:
