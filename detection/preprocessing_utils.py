@@ -22,8 +22,14 @@ NONNEGATIVE_FEATURES = [
 
 
 
+_PREPROCESSING_ARTIFACTS = None
+
+
 def load_preprocessing_artifacts():
-    """Load the feature list, training medians, and fitted scaler."""
+    """Load the feature list, training medians, and fitted scaler once per process."""
+    global _PREPROCESSING_ARTIFACTS
+    if _PREPROCESSING_ARTIFACTS is not None:
+        return _PREPROCESSING_ARTIFACTS
 
     with open(
         ARTIFACT_DIR / "feature_columns.json",
@@ -52,7 +58,8 @@ def load_preprocessing_artifacts():
     if scaler.n_features_in_ != len(feature_columns):
         raise ValueError("Scaler and feature counts do not match.")
 
-    return feature_columns, medians, scaler
+    _PREPROCESSING_ARTIFACTS = (feature_columns, medians, scaler)
+    return _PREPROCESSING_ARTIFACTS
 
 
 def preprocess_network_traffic(data):

@@ -205,7 +205,6 @@ function App() {
         const linkedInvestigation = investigationRows.find(
           (item) => Number(item.incident_id) === Number(incident.id)
         );
-
         return {
           ...incident,
           alert_id: incident.id,
@@ -215,10 +214,30 @@ function App() {
             linkedInvestigation?.processing_status ?? "NOT_STARTED",
           workflow_status:
             linkedInvestigation?.workflow_status ?? "NEW",
+          report_data: linkedInvestigation?.report_data ?? {},
         };
       });
 
-      setAlerts(alertRows);
+      // Keep Security Alerts focused on the selected dataset when one has
+      // completed investigation; fall back to all historical incidents otherwise.
+      let datasetAlertRows = [];
+      if (selectedDataset?.dataset_id) {
+        try {
+          const datasetAlertData = await request(
+            `/api/v1/datasets/${encodeURIComponent(selectedDataset.dataset_id)}/alerts`,
+            {},
+            token
+          );
+          datasetAlertRows = getRows(datasetAlertData.alerts);
+        } catch (datasetAlertError) {
+          console.warn("Could not load dataset-specific alerts:", datasetAlertError);
+        }
+      }
+
+      const mergedAlerts = datasetAlertRows.length
+        ? datasetAlertRows
+        : alertRows;
+      setAlerts(mergedAlerts);
 
       if (
         selectedAlertId != null &&
@@ -264,7 +283,7 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, [token, selectedAlertId, investigation]);
+  }, [token, selectedAlertId, investigation, selectedDataset?.dataset_id]);
 
   // -------------------- SELECT ALERT --------------------
 
@@ -286,17 +305,31 @@ function App() {
       );
 
       // Find the investigation linked to this incident.
-      const linkedInvestigation = investigations.find(
+      // Refresh the list before resolving the linked report. This also
+      // covers alerts created by the most recent dataset investigation.
+      const latestInvestigationRows = getRows(
+        await request("/investigations", {}, token)
+      );
+      setInvestigations(latestInvestigationRows);
+
+      const linkedInvestigation = latestInvestigationRows.find(
         (item) => Number(item.incident_id) === Number(detail.id)
       );
 
+      const linkedReport = linkedInvestigation?.report_data ?? {};
       setAlertDetails({
         ...detail,
+        ...Object.fromEntries(
+          Object.entries(linkedReport).filter(([, value]) => value != null)
+        ),
         alert_id: detail.id,
-        detection_confidence: detail.confidence,
+        detection_confidence:
+          linkedReport.detection_confidence ?? detail.confidence,
         investigation_id: linkedInvestigation?.id ?? null,
-        label: detail.label ?? detail.attack_type,
-        dataset: detail.dataset ?? null,
+        label: linkedReport.label ?? detail.attack_type,
+        dataset: linkedReport.dataset ?? null,
+        occurrence_count: linkedReport.occurrence_count ?? null,
+        average_confidence: linkedReport.average_confidence ?? null,
       });
 
       if (linkedInvestigation) {
@@ -445,6 +478,9 @@ function App() {
       const data = await request("/api/v1/datasets/", {}, token);
       const rows = getRows(data);
       setDatasets(rows);
+      // Restore the latest uploaded dataset after a browser refresh/login.
+      // Preserve an explicitly selected dataset once the user has chosen one.
+      setSelectedDataset((current) => current ?? rows[0] ?? null);
     } catch (err) {
       setDatasetError(`Could not load datasets: ${err.message}`);
     } finally {
@@ -459,7 +495,7 @@ async function uploadDataset(event) {
 
   setDatasetBusy(true);
   setDatasetError("");
-  setDatasetMessage("");
+  setDatasetMessage("Uploading CSV and running Decision Tree classification...");
 
   try {
     const form = new FormData();
@@ -573,7 +609,8 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
       );
       setDatasetPredictions(array(data.predictions));
 
-      // One report per predicted attack class; BENIGN rows do not generate alerts.
+      // Classification is already available. Investigations are the more expensive second stage.
+      setDatasetMessage("Decision Tree classification completed. Generating attack investigations...");
       try {
         const investigationData = await request(
           '/api/v1/datasets/' + datasetId + '/investigations',
@@ -581,6 +618,20 @@ async function runDatasetPrediction(existingPrediction = null, dataset = selecte
           token
         );
         setAttackInvestigations(array(investigationData.investigations));
+        const savedDatasetAlerts = await request(
+          `/api/v1/datasets/${datasetId}/alerts`,
+          {},
+          token
+        );
+        const savedRows = getRows(savedDatasetAlerts.alerts);
+        await loadOverview();
+        setAlerts(savedRows.map((item) => ({
+          ...item,
+          report_data: item.report_data ?? {},
+        })));
+        setDatasetMessage(
+          `Classification complete (${data.predicted_rows ?? data.total_rows} rows). Generated ${investigationData.attack_type_count ?? array(investigationData.investigations).length} attack investigation report(s).`
+        );
       } catch (investigationError) {
         setAttackInvestigations([]);
         setDatasetMessage('Classification completed. AI investigation unavailable: ' + investigationError.message);
@@ -915,8 +966,12 @@ const anomalyThreshold = 1.317503714561453;
   const report = investigation ?? {};
 
   const iocs = array(report.iocs);
-  const techniques = array(report.mitre_technique);
-  const evidence = array(report.evidence);
+  const techniques = array(
+    report.mitre_technique?.technique_id || report.mitre_technique?.technique_name
+      ? [report.mitre_technique]
+      : report.mitre_technique
+  );
+  const evidence = array(report.retrieved_evidence ?? report.evidence);
   const sources = array(report.sources);
   const uncertainties = array(report.uncertainties);
   const recommendations = array(report.recommendations);
@@ -1572,8 +1627,7 @@ const anomalyThreshold = 1.317503714561453;
 
         {responseActions.length === 0 ? (
           <p className="muted">
-            No response actions found. Create a response recommendation from
-            the backend to see it here.
+            No response recommendations yet. Upload and classify a dataset, or create an incident, to generate recommendations for administrator review.
           </p>
         ) : (
           <div className="table-wrap">
@@ -1582,6 +1636,7 @@ const anomalyThreshold = 1.317503714561453;
                 <tr>
                   <th>Action ID</th>
                   <th>Incident</th>
+                  <th>Attack / Severity</th>
                   <th>Recommendation</th>
                   <th>Priority</th>
                   <th>Approval</th>
@@ -1595,7 +1650,23 @@ const anomalyThreshold = 1.317503714561453;
                   <tr key={action.id}>
                     <td>#{action.id}</td>
                     <td>#{action.incident_id}</td>
-                    <td>{display(action.recommended_action)}</td>
+                    <td>
+                      <strong>{display(action.attack_type)}</strong>
+                      <div className="muted">
+                        {display(action.severity)} · {display(action.source_ip)}
+                      </div>
+                    </td>
+                    <td>
+                      {action.recommended_action === "INVESTIGATE_AND_REQUEST_ADMIN_REVIEW"
+                        ? "Investigate and request administrator review"
+                        : action.recommended_action === "ISOLATION_REQUIRES_ADMIN_APPROVAL"
+                          ? "Consider host isolation (administrator approval required)"
+                          : action.recommended_action === "INVESTIGATE_AND_MONITOR"
+                            ? "Investigate and monitor"
+                            : action.recommended_action === "LOG_AND_MONITOR"
+                              ? "Log and monitor"
+                              : display(action.recommended_action)}
+                    </td>
                     <td>{display(action.priority)}</td>
                     <td>
                       <span
@@ -1607,7 +1678,15 @@ const anomalyThreshold = 1.317503714561453;
                       </span>
                     </td>
                     <td>{display(action.execution_status)}</td>
-                    <td>{display(action.notes)}</td>
+                    <td>
+                      {display(action.notes)}
+                      {action.reviewed_by && (
+                        <div className="muted">
+                          Reviewed by {display(action.reviewed_by)}
+                          {action.reviewed_at ? " · " + new Date(action.reviewed_at).toLocaleString() : ""}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       {action.approval_status === "PENDING" ? (
                         <div className="toolbar">
@@ -1782,9 +1861,14 @@ const anomalyThreshold = 1.317503714561453;
                 </span>
 
                 <span className="muted">
-                  Dataset: {display(item.dataset)} · Confidence:{" "}
-                  {confidence(item.detection_confidence)}
+                  Dataset: {display(item.dataset ?? item.report_data?.dataset)} · Confidence:{" "}
+                  {confidence(item.detection_confidence ?? item.confidence)}
                 </span>
+                {item.occurrence_count != null && (
+                  <span className="muted">
+                    Detected flows: {Number(item.occurrence_count).toLocaleString()}
+                  </span>
+                )}
 
                 <span className="muted">
                   Workflow: {display(item.workflow_status)} · Report:{" "}

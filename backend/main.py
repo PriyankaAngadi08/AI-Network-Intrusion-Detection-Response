@@ -27,7 +27,6 @@ from backend.schemas.investigation import (
 )
 from backend.app.services.investigation_engine import investigate_incident
 from response.engine import evaluate_incident
-from backend.dataset_api import router as dataset_router
 
 
 app = FastAPI(
@@ -37,9 +36,6 @@ app = FastAPI(
 )
 app.include_router(dataset_router)
 app.include_router(live_capture_router)
-
-# Register dataset upload, inspection, prediction and export endpoints.
-app.include_router(dataset_router)
 
 
 # -------------------- CORS --------------------
@@ -141,6 +137,18 @@ def create_incident(
 
     try:
         db.add(incident)
+        db.flush()
+
+        recommendation = evaluate_incident(incident)
+        db.add(ResponseAction(
+            incident_id=incident.id,
+            recommended_action=recommendation["recommended_action"],
+            priority=recommendation["priority"],
+            approval_status="PENDING",
+            execution_status="NOT_EXECUTED",
+            notes="Awaiting administrator review.",
+        ))
+
         db.commit()
         db.refresh(incident)
         return incident
@@ -225,15 +233,31 @@ def create_response_action(
             detail="Incident not found",
         )
 
-    recommendation = evaluate_incident(incident)
+    existing_action = db.scalar(
+        select(ResponseAction)
+        .where(ResponseAction.incident_id == incident.id)
+        .order_by(ResponseAction.id.desc())
+    )
+    if existing_action is not None:
+        return {
+            "message": "A response recommendation already exists for this incident",
+            "response_action_id": existing_action.id,
+            "incident_id": existing_action.incident_id,
+            "recommended_action": existing_action.recommended_action,
+            "priority": existing_action.priority,
+            "approval_status": existing_action.approval_status,
+            "execution_status": existing_action.execution_status,
+            "created_at": existing_action.created_at,
+        }
 
+    recommendation = evaluate_incident(incident)
     action = ResponseAction(
         incident_id=incident.id,
         recommended_action=recommendation["recommended_action"],
         priority=recommendation["priority"],
         approval_status="PENDING",
         execution_status="NOT_EXECUTED",
-        notes="Recommendation saved; no security action executed.",
+        notes="Awaiting administrator review.",
     )
 
     try:
@@ -271,19 +295,33 @@ def get_response_actions(
         select(ResponseAction).order_by(ResponseAction.id.desc())
     ).all()
 
-    return [
-        {
+    results = []
+    for action in actions:
+        latest_review = db.scalar(
+            select(AuditLog)
+            .where(AuditLog.response_action_id == action.id)
+            .order_by(AuditLog.reviewed_at.desc())
+        )
+        incident = db.get(Incident, action.incident_id)
+
+        # The audit log is the source of truth for administrator decisions.
+        # Old status values without a matching audit entry are treated as pending.
+        results.append({
             "id": action.id,
             "incident_id": action.incident_id,
+            "attack_type": incident.attack_type if incident else "Unknown",
+            "severity": incident.severity if incident else "Unknown",
+            "source_ip": incident.source_ip if incident else "Unknown",
             "recommended_action": action.recommended_action,
             "priority": action.priority,
-            "approval_status": action.approval_status,
+            "approval_status": latest_review.decision if latest_review else "PENDING",
             "execution_status": action.execution_status,
-            "notes": action.notes,
+            "notes": latest_review.notes if latest_review else "Awaiting administrator review.",
+            "reviewed_by": latest_review.admin_username if latest_review else None,
+            "reviewed_at": latest_review.reviewed_at if latest_review else None,
             "created_at": action.created_at,
-        }
-        for action in actions
-    ]
+        })
+    return results
 
 
 @app.post(
@@ -304,7 +342,10 @@ def review_response_action(
             detail="Response action not found",
         )
 
-    if action.approval_status != "PENDING":
+    existing_review = db.scalar(
+        select(AuditLog).where(AuditLog.response_action_id == action.id)
+    )
+    if existing_review is not None:
         raise HTTPException(
             status_code=409,
             detail="This response action has already been reviewed",

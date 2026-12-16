@@ -1,3 +1,5 @@
+import os
+
 from investigation.rag.retriever import CybersecurityRetriever
 from investigation.llm.prompts import build_investigation_prompt
 from investigation.llm.llm_client import investigate_with_llm
@@ -143,36 +145,51 @@ def investigate_alert(alert) -> dict:
 
     mitre_result = map_attack(alert.attack_type)
 
-    query = (
-        f"Network intrusion investigation for {alert.attack_type}. "
-        f"Occurrences: {getattr(alert, 'occurrence_count', 1)}. "
-        "Evidence, indicators, mitigations, and defensive response."
-    )
-    try:
-        evidence = get_retriever().retrieve(query, top_k=4)
-        rag_status = "available" if evidence else "no_matching_evidence"
-    except Exception as exc:
+    # Fast Demo Mode keeps detection, IOC enrichment, MITRE mapping, and
+    # structured report generation intact, while avoiding expensive RAG/LLM
+    # work for every attack class. Full analysis remains the default otherwise.
+    fast_demo_mode = os.getenv("NIDS_FAST_DEMO_MODE", "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+    if fast_demo_mode:
         evidence = []
-        rag_status = f"unavailable: {type(exc).__name__}: {exc}"
-
-    prompt = build_investigation_prompt(
-        alert=alert_data,
-        iocs=enriched_iocs,
-        mitre_technique=mitre_result,
-        evidence=evidence,
-    )
-
-    llm_status = "available"
-    try:
-        ai_analysis = investigate_with_llm(prompt)
-        required = ("summary", "severity", "recommendations")
-        if not all(ai_analysis.get(key) for key in required):
-            raise ValueError("Ollama JSON response is missing required report fields")
-    except Exception as exc:
-        llm_status = f"unavailable: {type(exc).__name__}: {exc}"
+        rag_status = "skipped_fast_demo_mode"
+        llm_status = "skipped_fast_demo_mode"
         ai_analysis = _fallback_analysis(
-            alert, mitre_result, evidence, llm_status
+            alert, mitre_result, evidence, "Fast Demo Mode enabled"
         )
+    else:
+        query = (
+            f"Network intrusion investigation for {alert.attack_type}. "
+            f"Occurrences: {getattr(alert, 'occurrence_count', 1)}. "
+            "Evidence, indicators, mitigations, and defensive response."
+        )
+        try:
+            evidence = get_retriever().retrieve(query, top_k=4)
+            rag_status = "available" if evidence else "no_matching_evidence"
+        except Exception as exc:
+            evidence = []
+            rag_status = f"unavailable: {type(exc).__name__}: {exc}"
+
+        prompt = build_investigation_prompt(
+            alert=alert_data,
+            iocs=enriched_iocs,
+            mitre_technique=mitre_result,
+            evidence=evidence,
+        )
+
+        llm_status = "available"
+        try:
+            ai_analysis = investigate_with_llm(prompt)
+            required = ("summary", "severity", "recommendations")
+            if not all(ai_analysis.get(key) for key in required):
+                raise ValueError("Ollama JSON response is missing required report fields")
+        except Exception as exc:
+            llm_status = f"unavailable: {type(exc).__name__}: {exc}"
+            ai_analysis = _fallback_analysis(
+                alert, mitre_result, evidence, llm_status
+            )
 
     uncertainties = list(ai_analysis.get("uncertainties", []))
     if ioc_note:
